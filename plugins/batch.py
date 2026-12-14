@@ -138,7 +138,7 @@ async def get_msg(c, u, i, d, lt):
                         # For - prefix, remove -100 and add just -
                         base_id = str(i)[4:]  # Remove -100
                         chat_id_dash = f"-{base_id}"
-                    elif i.isdigit():
+                    elif str(i).isdigit():
                         chat_id_100 = f"-100{i}"
                         chat_id_dash = f"-{i}"
                     else:
@@ -215,20 +215,45 @@ async def get_uclient(uid):
     return Y
 
 async def prog(c, t, C, h, m, st):
+    """Throttled progress updates; Telegram edit errors must not interrupt transfers."""
     global P
-    p = c / t * 100
+
+    if not t:
+        return
+
+    p = min(100.0, (c / t) * 100)
     interval = 10 if t >= 100 * 1024 * 1024 else 20 if t >= 50 * 1024 * 1024 else 30 if t >= 10 * 1024 * 1024 else 50
     step = int(p // interval) * interval
-    if m not in P or P[m] != step or p >= 100:
-        P[m] = step
-        c_mb = c / (1024 * 1024)
-        t_mb = t / (1024 * 1024)
-        bar = '🟢' * int(p / 10) + '🔴' * (10 - int(p / 10))
-        elapsed = max(time.monotonic() - st, 0.001)
-        speed = c / elapsed / (1024 * 1024)
-        eta = time.strftime('%M:%S', time.gmtime((t - c) / (speed * 1024 * 1024))) if speed > 0 else '00:00'
-        await C.edit_message_text(h, m, f"__**Pyro Handler...**__\n\n{bar}\n\n⚡**__Completed__**: {c_mb:.2f} MB / {t_mb:.2f} MB\n📊 **__Done__**: {p:.2f}%\n🚀 **__Speed__**: {speed:.2f} MB/s\n⏳ **__ETA__**: {eta}\n\n**__Powered by Team SPY__**")
-        if p >= 100: P.pop(m, None)
+
+    # Avoid duplicate edits when multiple transfer callbacks report the same step.
+    if P.get(m) == step and p < 100:
+        return
+    P[m] = step
+
+    c_mb = c / (1024 * 1024)
+    t_mb = t / (1024 * 1024)
+    bar = '🟢' * min(10, int(p / 10)) + '🔴' * max(0, 10 - int(p / 10))
+    elapsed = max(time.monotonic() - st, 0.001)
+    speed = c / elapsed / (1024 * 1024)
+    remaining = max(0, t - c)
+    eta = time.strftime('%H:%M:%S', time.gmtime(remaining / (speed * 1024 * 1024))) if speed > 0 else '00:00:00'
+
+    try:
+        await C.edit_message_text(
+            h, m,
+            f"__**Pyro Handler...**__\\n\\n{bar}\\n\\n"
+            f"⚡**__Completed__**: {c_mb:.2f} MB / {t_mb:.2f} MB\\n"
+            f"📊 **__Done__**: {p:.2f}%\\n"
+            f"🚀 **__Speed__**: {speed:.2f} MB/s\\n"
+            f"⏳ **__ETA__**: {eta}\\n\\n"
+            f"**__Powered by Team SPY__**"
+        )
+    except Exception as e:
+        # Progress UI errors must never stop a file transfer.
+        print(f"Progress message update failed: {e}")
+
+    if p >= 100:
+        P.pop(m, None)
 
 async def send_direct(c, m, tcid, ft=None, rtmid=None):
     try:
@@ -307,6 +332,15 @@ async def process_msg(c, u, m, d, lt, uid, i):
                 progress=prog,
                 progress_args=(c, d, p.id, download_started)
             )
+
+            download_elapsed = max(time.monotonic() - download_started, 0.001)
+            if f and os.path.exists(f):
+                downloaded_bytes = os.path.getsize(f)
+                actual_speed = downloaded_bytes / download_elapsed / (1024 * 1024)
+                print(
+                    f"ACTUAL DOWNLOAD: {downloaded_bytes / (1024 * 1024):.2f} MB | "
+                    f"{download_elapsed:.2f} seconds | {actual_speed:.3f} MB/s"
+                )
             
             if not f:
                 await c.edit_message_text(d, p.id, 'Failed.')
@@ -454,7 +488,7 @@ async def text_handler(c, m):
     s = Z[uid].get('step')
     x = await get_ubot(uid)
     if not x:
-        await message.reply("Add your bot /setbot `token`")
+        await m.reply_text("Add your bot /setbot `token`")
         return
 
     if s == 'start':
@@ -569,7 +603,7 @@ async def text_handler(c, m):
                     try: await pt.edit(f'{j+1}/{n}: Error - {str(e)[:30]}')
                     except: pass
                 
-                await asyncio.sleep(1)
+                await asyncio.sleep(0.2)
             
             if j+1 == n:
                 await m.reply_text(f'Batch Completed ✅ Success: {success}/{n}')
